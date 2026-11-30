@@ -56,6 +56,61 @@ interface HoldTxRow {
   course_pending_name: string | null
 }
 
+/** 保留の理由を、担当がそのまま読める日本語にする */
+const HOLD_STATUS_LABELS: Record<string, string> = {
+  excess: "上限超過の確認待ち",
+  course: "講座の割り当て待ち",
+  attach: "合格通知の添付待ち",
+  undecided: "支給率が未定",
+  history: "受講回数の確認待ち",
+  pass: "定期券区間の確認待ち",
+  term: "会員期間外の確認待ち",
+  detail: "内訳の確認待ち",
+  dup: "二重申請の確認待ち",
+}
+
+interface ReceiptInfo {
+  date: string | null
+  storeName: string | null
+  fileName: string | null
+  cancelledAt: string | null
+  dateUnconfirmed: boolean
+}
+
+/** 領収書の表示用情報をまとめて取る（担当が判断するのに要る項目） */
+async function fetchReceiptInfo(
+  client: ReturnType<typeof createServiceClient>,
+  receiptIds: string[]
+): Promise<Map<string, ReceiptInfo>> {
+  const out = new Map<string, ReceiptInfo>()
+  const ids = [...new Set(receiptIds)]
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data } = await client
+      .from("staff_receipts")
+      .select("id, date, store_name, file_name, ai_raw")
+      .in("id", ids.slice(i, i + 200))
+    for (const r of (data ?? []) as {
+      id: string
+      date: string | null
+      store_name: string | null
+      file_name: string | null
+      ai_raw: unknown
+    }[]) {
+      const raw = parseAiRawObject(r.ai_raw) ?? {}
+      out.set(r.id, {
+        date: r.date,
+        storeName: r.store_name,
+        fileName: r.file_name,
+        cancelledAt: typeof raw.cancelled_at === "string" ? raw.cancelled_at : null,
+        dateUnconfirmed:
+          !raw.date_confirmed_by_staff &&
+          (!!raw.date_unconfirmed || !/^\d{4}-\d{2}-\d{2}/.test(r.date ?? "")),
+      })
+    }
+  }
+  return out
+}
+
 export interface PendingItem {
   /** petty_cash_transactions.id（excess/course/attach）または staff_receipts.id（incomplete） */
   id: string
@@ -84,6 +139,18 @@ export interface PendingItem {
   submittedAt: string
   /** 経過日数 */
   daysWaiting: number
+  /** 支払先（店名） */
+  storeName?: string | null
+  /** 支払年月日 */
+  paymentDate?: string | null
+  /** 領収書（staff_receipts.id）。「領収書を見る」に使う */
+  receiptId?: string | null
+  /** 領収書のファイル名（形式の判定に使う） */
+  fileName?: string | null
+  /** いまの状態（担当がそのまま読める日本語） */
+  statusLabel?: string
+  /** 支払年月日が確かめられていない（年が読み取れなかった等） */
+  dateUnconfirmed?: boolean
   /**
    * テストの印（ai_raw.test_run_id）が付いたまま残っている申請か。
    *
@@ -128,6 +195,16 @@ export async function GET() {
 
     // テスト実行中に作られた申請を外す（スイッチをOFFに戻しても本番に混ざらないように）
     const testRunReceiptIds = await fetchTestRunReceiptIds(
+      supabase,
+      holds.map((t) => t.staff_receipt_id).filter((v): v is string => !!v)
+    )
+
+    /*
+     * 担当が判断するのに要る情報を領収書から持ってくる。
+     * 支払日・支払先・領収書が見えないと、同じ金額の2件のどちらを
+     * 処理すればよいか分からない。
+     */
+    const receiptInfo = await fetchReceiptInfo(
       supabase,
       holds.map((t) => t.staff_receipt_id).filter((v): v is string => !!v)
     )
@@ -189,8 +266,20 @@ export async function GET() {
             )
           })(),
           submittedAt: t.created_at,
-          paymentDate: t.transaction_date,
           daysWaiting: daysSince(t.created_at),
+          ...(() => {
+            const info = t.staff_receipt_id ? receiptInfo.get(t.staff_receipt_id) : undefined
+            return {
+              paymentDate: info?.date ?? t.transaction_date,
+              storeName: info?.storeName ?? null,
+              receiptId: t.staff_receipt_id,
+              fileName: info?.fileName ?? null,
+              dateUnconfirmed: info?.dateUnconfirmed ?? false,
+              statusLabel: info?.cancelledAt
+                ? "本人が取り消し済み"
+                : `${HOLD_STATUS_LABELS[(t.hold_reason ?? "excess") as HoldReason] ?? "担当の確認待ち"}`,
+            }
+          })(),
           testMarked: !!(t.staff_receipt_id && testRunReceiptIds.has(t.staff_receipt_id)),
         }
       })
@@ -365,6 +454,16 @@ async function fetchIncomplete(
       // 担当が代わりに登録するときに、そのまま使えるようにする
       storeName: r.store_name,
       paymentDate: r.date,
+      receiptId: r.id,
+      fileName: null,
+      statusLabel: "まだ申請が完了していません（本人が最後まで進んでいません）",
+      dateUnconfirmed: (() => {
+        const raw = parseAiRawObject(r.ai_raw) ?? {}
+        return (
+          !raw.date_confirmed_by_staff &&
+          (!!raw.date_unconfirmed || !/^\d{4}-\d{2}-\d{2}/.test(r.date ?? ""))
+        )
+      })(),
       amount: r.amount ?? 0,
       excess: 0,
       suggested: 0,

@@ -144,10 +144,18 @@ interface PendingItem {
   staffName: string
   courseName: string
   itemLabel: string
-  /** 支払先（未完了の申請を担当が代わりに登録するときに使う） */
+  /** 支払先 */
   storeName?: string | null
-  /** 領収書の日付（同上） */
+  /** 支払年月日 */
   paymentDate?: string | null
+  /** 領収書（staff_receipts.id） */
+  receiptId?: string | null
+  /** 領収書のファイル名 */
+  fileName?: string | null
+  /** いまの状態 */
+  statusLabel?: string
+  /** 支払年月日が確かめられていない */
+  dateUnconfirmed?: boolean
   amount: number
   excess: number
   suggested: number
@@ -161,6 +169,13 @@ interface PendingItem {
    * 本物の申請なのに、給与集計・会計士提出から外れている状態。
    */
   testMarked?: boolean
+}
+
+/** 「2026年11月5日」。読み取れていない場合は「未確認」 */
+function jpDate(value?: string | null): string {
+  const m = (value ?? "").match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return "未確認"
+  return `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日`
 }
 
 const PENDING_LABELS: Record<PendingItem["kind"], string> = {
@@ -580,6 +595,20 @@ export default function StaffReimbursePage() {
     },
     [fetchPending, fetchData]
   )
+
+  /** 要対応の行から領収書を開く */
+  const openPendingReceipt = useCallback((p: PendingItem) => {
+    if (!p.receiptId) return
+    const name = p.fileName || "receipt.jpg"
+    setPreviewTarget({
+      id: p.receiptId,
+      dropboxPath: name,
+      title: `${p.staffName}／${p.storeName || "支払先不明"}`,
+      kind: previewKind(name) ?? "image",
+      // IDからサーバ側でDropboxパスを解決する（パス直指定は受け付けない）
+      fileUrl: `/api/staff-receipts/image?id=${encodeURIComponent(p.receiptId)}`,
+    })
+  }, [])
 
   /**
    * テストの印を外して、本番の申請として扱えるようにする。
@@ -1153,6 +1182,39 @@ export default function StaffReimbursePage() {
                         )}
                       </div>
 
+                      {/* 担当が判断できるよう、支払日・支払先・状態をその場に出す */}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <span>
+                          支払日：
+                          {p.dateUnconfirmed ? (
+                            <strong className="text-red-700 dark:text-red-400">未確認（要修正）</strong>
+                          ) : (
+                            <strong>{jpDate(p.paymentDate)}</strong>
+                          )}
+                        </span>
+                        <span>支払先：{p.storeName || "不明"}</span>
+                        <span style={{ color: "var(--muted-foreground)" }}>
+                          申請{" "}
+                          {new Date(p.submittedAt).toLocaleString("ja-JP", {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                        {p.statusLabel && (
+                          <span style={{ color: "var(--muted-foreground)" }}>状態：{p.statusLabel}</span>
+                        )}
+                        {p.receiptId && (
+                          <button
+                            type="button"
+                            className="underline underline-offset-2"
+                            onClick={() => openPendingReceipt(p)}
+                          >
+                            領収書を見る
+                          </button>
+                        )}
+                      </div>
                       <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--muted-foreground)" }}>
                         {PENDING_HELP[p.kind]}
                         {p.kind === "excess" && p.isRepeat && "（2回目以降のため超過分も半額が規程どおりです）"}
