@@ -18,6 +18,7 @@ import { NotifyStaffDialog } from "@/components/mkadmin/notify-staff-dialog"
 import { InquiryList } from "@/components/line-staff/inquiry-list"
 import { ReceiptDiagnose } from "@/components/line-staff/receipt-diagnose"
 import { RecalcPanel } from "@/components/line-staff/recalc-panel"
+import { DuplicatePanel } from "@/components/line-staff/duplicate-panel"
 import { FixItemDialog, type FixItemTarget } from "@/components/line-staff/fix-item-dialog"
 import {
   CompletePendingDialog,
@@ -864,6 +865,23 @@ export default function StaffReimbursePage() {
           fetchPending()
           fetchData()
         }}
+      />
+
+      {/* 同じ経費が二重に登録されていないかを並べて見せ、片方を取り消す */}
+      <DuplicatePanel
+        onChanged={() => {
+          fetchPending()
+          fetchData()
+        }}
+        onOpenReceipt={(receiptId, fileName, title) =>
+          setPreviewTarget({
+            id: receiptId,
+            dropboxPath: fileName || "receipt.jpg",
+            title,
+            kind: previewKind(fileName || "receipt.jpg") ?? "image",
+            fileUrl: `/api/staff-receipts/image?id=${encodeURIComponent(receiptId)}`,
+          })
+        }
       />
 
       {/* 保存済みの支給額を、いまの規程で計算し直す（保存前に差分を確認する） */}
