@@ -157,6 +157,10 @@ export const maxDuration = 300
 interface LineEvent {
   type: string
   replyToken: string
+  /** LINEが付けるイベントの識別子（同じイベントの二重処理を防ぐのに使う） */
+  webhookEventId?: string
+  /** 再送かどうか（読み取りに時間がかかるとLINEが再送してくる） */
+  deliveryContext?: { isRedelivery?: boolean }
   source: {
     type: string
     userId: string
@@ -474,21 +478,53 @@ function formatAmount(amount: number | null): string {
 }
 
 /** 重複領収書の警告メッセージ（二重申請ブロック時にスタッフへ返す） */
-function buildDuplicateWarning(dup: ExistingDuplicate): string {
+function buildDuplicateWarning(dup: ExistingDuplicate, statusLabel: string): string {
   const appliedDate = toJstDateString(new Date(dup.created_at))
+  const payDate = /^\d{4}-\d{2}-\d{2}/.test(dup.date ?? "")
+    ? `${Number((dup.date ?? "").slice(0, 4))}年${Number((dup.date ?? "").slice(5, 7))}月${Number((dup.date ?? "").slice(8, 10))}日`
+    : "未確認"
   return (
-    "⚠️ この領収書はすでに登録されています。\n" +
+    "⚠️ 同じ内容の申請が、すでに登録されています。\n\n" +
+    "【登録済みの申請】\n" +
     "─────────────\n" +
-    `🏪 ${dup.store_name || "不明"}\n` +
-    `💰 ¥${formatAmount(dup.amount ?? null)}\n` +
-    `📅 申請日：${appliedDate}\n` +
-    "─────────────\n" +
-    "二重申請の可能性があるため、登録を中止しました。\n\n" +
-    "【出し直したい場合】\n" +
-    "下の「この申請を取り消す」を押してください。\n" +
-    "取り消したあとは、同じ写真をそのまま送り直せます。\n\n" +
-    "ご不明な場合は「問い合わせ」から担当にご連絡ください。"
+    `🏪 支払先：${dup.store_name || "不明"}\n` +
+    `💰 金額：¥${formatAmount(dup.amount ?? null)}\n` +
+    `📅 支払日：${payDate}\n` +
+    `🕒 申請日：${appliedDate}\n` +
+    `📌 状態：${statusLabel}\n` +
+    "─────────────\n\n" +
+    "二重に支給されないよう、いったん登録を止めました。\n\n" +
+    "【どうすればよいか】\n" +
+    "・内容が合っている → 何もしなくて大丈夫です\n" +
+    "・出し直したい → 「この申請を取り消す」\n" +
+    "・金額や区分を直したい → 「申請内容を修正する」\n" +
+    "・別の経費です → 「別の経費として申請する」\n\n" +
+    "迷われたら「問い合わせ」から担当にご連絡ください。"
   )
+}
+
+/** 登録済みの申請がいまどうなっているかを一言で表す */
+async function duplicateStatusLabel(
+  supabase: ServiceClient,
+  receiptId: string
+): Promise<string> {
+  try {
+    const { data } = await supabase
+      .from("petty_cash_transactions")
+      .select("hold_reason, payroll_refund_status")
+      .eq("staff_receipt_id", receiptId)
+      .eq("category", "staff_refund")
+      .limit(1)
+    const tx = (data ?? [])[0] as
+      | { hold_reason: string | null; payroll_refund_status: string | null }
+      | undefined
+    if (!tx) return "まだ申請が完了していません"
+    if (tx.payroll_refund_status === "done") return "お給与で支給済み"
+    if (tx.hold_reason) return "担当が確認しています"
+    return "支給の対象になっています"
+  } catch {
+    return "確認中"
+  }
 }
 
 /**
@@ -524,7 +560,10 @@ async function sendDuplicateWarning(
     return
   }
 
-  await sendLineQuickReply(replyToken, source.userId, buildDuplicateWarning(dup), [
+  const supabase = createServiceClient()
+  const statusLabel = await duplicateStatusLabel(supabase, dup.id)
+
+  await sendLineQuickReply(replyToken, source.userId, buildDuplicateWarning(dup, statusLabel), [
     {
       type: "postback",
       label: "この申請を取り消す",
@@ -533,9 +572,15 @@ async function sendDuplicateWarning(
     },
     {
       type: "postback",
-      label: "申請履歴を見る",
+      label: "申請内容を修正する",
+      data: `action=fix&rid=${dup.id}`,
+      displayText: "登録済みの申請を修正します",
+    },
+    {
+      type: "postback",
+      label: "登録済みの申請を見る",
       data: "action=hist",
-      displayText: "申請履歴を見ます",
+      displayText: "登録済みの申請を見ます",
     },
     /*
      * 重複判定は外れることがある。
@@ -548,9 +593,9 @@ async function sendDuplicateWarning(
       ? [
           {
             type: "postback" as const,
-            label: "それでも登録する",
+            label: "別の経費として申請する",
             data: `action=dupok&mid=${messageId}`,
-            displayText: "重複ではないので登録します",
+            displayText: "別の経費として申請します",
           },
         ]
       : []),
@@ -558,6 +603,24 @@ async function sendDuplicateWarning(
 }
 
 /* ---------- Webhookハンドラ ---------- */
+
+/**
+ * 処理済みのイベントID。
+ *
+ * 同じ実行環境に届いた二重配信を弾くための控え。
+ * 実行環境が入れ替わると消えるため、再送の判定（isRedelivery）と併用する。
+ */
+const seenWebhookEvents = new Set<string>()
+const SEEN_WEBHOOK_LIMIT = 500
+
+function rememberWebhookEvent(id: string): void {
+  seenWebhookEvents.add(id)
+  if (seenWebhookEvents.size > SEEN_WEBHOOK_LIMIT) {
+    // 古いものから捨てる（Set は挿入順を保つ）
+    const oldest = seenWebhookEvents.values().next().value
+    if (oldest) seenWebhookEvents.delete(oldest)
+  }
+}
 
 export async function POST(request: NextRequest) {
   // リクエストボディを文字列で取得（署名検証に使用）
@@ -574,6 +637,24 @@ export async function POST(request: NextRequest) {
 
   // 各イベントを処理（非同期で並行処理しない＝返信トークンの有効期限対策）
   for (const event of body.events) {
+    /*
+     * 同じイベントを二度処理しない。
+     *
+     * 読み取りに時間がかかるとLINE側が再送してくる。再送をそのまま処理すると、
+     * 同じ写真から申請が2件できてしまう（本馬さんの4,990円が2件残った事象）。
+     * LINEは再送に印を付けてくれるので、それを見て飛ばす。
+     * 同じイベントIDの二重配信も、念のため弾く。
+     */
+    if (event.deliveryContext?.isRedelivery) {
+      console.warn("[LINE Bot] 再送のため処理しません:", event.webhookEventId)
+      continue
+    }
+    if (event.webhookEventId && seenWebhookEvents.has(event.webhookEventId)) {
+      console.warn("[LINE Bot] 同じイベントのため処理しません:", event.webhookEventId)
+      continue
+    }
+    if (event.webhookEventId) rememberWebhookEvent(event.webhookEventId)
+
     try {
       await handleEvent(event)
     } catch (error) {
@@ -3827,17 +3908,32 @@ async function handleDuplicateOverridePostback(
   const supabase = createServiceClient()
   const staffMembers = await fetchStaffMembers(supabase)
   const me = staffMembers ? resolveStaffForUser(staffMembers, event.source.userId) : null
-  await notifyAdmins(
-    supabase as never,
-    "【重複の確認をお願いします】\n" +
-      `${me?.name ?? "お名前未登録の方"}さんが、重複の案内に対して「それでも登録する」で申請しました。\n\n` +
-      "二重申請になっていないか、「スタッフ立替」でご確認ください。"
-  ).catch(() => {})
 
-  // 画像メッセージの処理を、重複判定だけ飛ばしてやり直す
-  await handleImageMessage(
-    { ...event, message: { ...(event.message ?? {}), id: messageId } } as LineEvent,
-    { skipDedup: true }
+  /*
+   * そのまま通さず、別の経費である理由をうかがう。
+   * 一言でも書いていただくと、本当に別の経費かを本人が見直すきっかけになり、
+   * 担当も後から判断できる。
+   */
+  if (me) {
+    await setTransitSession(supabase, event.source.userId, me.id, "dup_reason", {
+      dupMessageId: messageId,
+    })
+    await sendLineMessage(
+      event.replyToken,
+      event.source.userId,
+      "別の経費として申請します。\n\n" +
+        "どう違うのかを一言お送りください。\n" +
+        "（例）同じ店で別の日に買ったもの／金額は同じだが別の品\n\n" +
+        "やめる場合は「キャンセル」と送ってください。"
+    )
+    return
+  }
+
+  // スタッフとして見つからない場合は、理由をうかがえないのでここで止める
+  await sendLineMessage(
+    event.replyToken,
+    event.source.userId,
+    "⚠️ スタッフ情報が見つかりませんでした。\n「問い合わせ」から担当にご連絡ください。"
   )
 }
 
@@ -5047,7 +5143,11 @@ async function doTransitFinalize(
   await clearTransitSession(supabase, source.userId)
 
   if (result.status === "duplicate" && result.duplicate) {
-    await sendLineMessage(replyToken, source.userId, buildDuplicateWarning(result.duplicate))
+    await sendLineMessage(
+      replyToken,
+      source.userId,
+      buildDuplicateWarning(result.duplicate, await duplicateStatusLabel(supabase, result.duplicate.id))
+    )
     return
   }
   if (result.status === "no_amount") {
@@ -5523,6 +5623,46 @@ async function handleTransitText(
         return
       }
       await applyManualReceiptInput(event, supabase, receiptId, amount, date)
+      return
+    }
+    case "dup_reason": {
+      // 「別の経費として申請する」の理由。入力されたら読み取りからやり直す
+      const reason = inputText.trim()
+      if (/^(キャンセル|やめる|中止)$/.test(reason)) {
+        await clearTransitSession(supabase, source.userId)
+        await sendLineMessage(replyToken, source.userId, "申請をやめました。")
+        return
+      }
+      if (reason.length < 2) {
+        await sendLineMessage(
+          replyToken,
+          source.userId,
+          "どう違うのかを一言お送りください。（例）別の日に買ったもの"
+        )
+        return
+      }
+      const mid = session.data.dupMessageId
+      if (!mid) {
+        await sendTransitExpired(replyToken, source.userId)
+        return
+      }
+      await clearTransitSession(supabase, source.userId)
+
+      const staffMembers2 = await fetchStaffMembers(supabase)
+      const me2 = staffMembers2 ? resolveStaffForUser(staffMembers2, source.userId) : null
+      await notifyAdmins(
+        supabase as never,
+        "【重複の確認をお願いします】\n" +
+          `${me2?.name ?? "お名前未登録の方"}さんが、重複の案内に対して\n` +
+          "「別の経費として申請する」を選びました。\n\n" +
+          `本人の説明：${reason.slice(0, 500)}\n\n` +
+          "二重申請になっていないか、「スタッフ立替」の二重申請の確認でご覧ください。"
+      ).catch(() => {})
+
+      await handleImageMessage(
+        { ...event, message: { ...(event.message ?? {}), id: mid } } as LineEvent,
+        { skipDedup: true, duplicateReason: reason.slice(0, 500) }
+      )
       return
     }
     case "pay_date": {
@@ -8343,6 +8483,8 @@ async function handleImageMessage(
      * このとき担当に必ず知らせる（確認なしで金額が通らないようにする）。
      */
     skipDedup?: boolean
+    /** 「別の経費として申請する」で本人が書いた理由（担当が後から判断できるよう残す） */
+    duplicateReason?: string
   }
 ): Promise<void> {
   const { replyToken, source, message } = event
@@ -8537,6 +8679,7 @@ async function handleImageMessage(
           ...(testRunId ? { test_run_id: testRunId } : {}),
           // 重複の案内を越えて登録した印。担当が後から確認できるようにする
           ...(skipDedup ? { duplicate_override_at: new Date().toISOString() } : {}),
+          ...(opts?.duplicateReason ? { duplicate_override_reason: opts.duplicateReason } : {}),
           // 支払日が読み取れなかった印。担当の画面で「支払日が未確認」として出す
           ...(dateUnconfirmed ? { date_unconfirmed: true } : {}),
         })

@@ -48,6 +48,8 @@ export type TransitStep =
   | "manual_date"
   // 確認画面から支払日を入れ直す（年が読み取れなかった場合など）
   | "pay_date"
+  // 重複の案内に対して「別の経費として申請する」を選んだときの理由の入力待ち
+  | "dup_reason"
   // 自宅最寄り駅 自己登録フロー（同じセッションテーブルを流用）
   | "home_input" // 駅名の入力待ち
   | "home_confirm" // 一意判定の確認待ち（OK/修正）
@@ -105,6 +107,8 @@ export interface TransitData {
   /* --- 読み取れなかった領収書の手入力 --- */
   /** 手入力の対象の staff_receipts.id */
   manualReceiptId?: string
+  /** 「別の経費として申請する」で読み取り直す画像のLINEメッセージID */
+  dupMessageId?: string
   /** 手入力された金額（日付の入力へ引き継ぐ） */
   manualAmount?: number
   // 共通
