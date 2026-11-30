@@ -46,6 +46,8 @@ export type TransitStep =
   | "manual_amount"
   // 読み取れなかった領収書: 日付の手入力待ち
   | "manual_date"
+  // 確認画面から支払日を入れ直す（年が読み取れなかった場合など）
+  | "pay_date"
   // 自宅最寄り駅 自己登録フロー（同じセッションテーブルを流用）
   | "home_input" // 駅名の入力待ち
   | "home_confirm" // 一意判定の確認待ち（OK/修正）

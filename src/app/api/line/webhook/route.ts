@@ -802,6 +802,9 @@ async function handlePostback(event: LineEvent): Promise<void> {
     case "fix":
       await handleFixPostback(event, params)
       return
+    case "dt": // 支払日を入れ直す（確認画面から）
+      await handlePayDatePostback(event, params)
+      return
     case "rsm": // 未完了の申請を続ける（申請履歴から）
       await handleResumePostback(event, params)
       return
@@ -2058,6 +2061,9 @@ async function sendIcBatchConfirm(
   ).month
   const card = applicationConfirmCard({
     applicant: fetched.receipt.staffName,
+    paymentDate: fetched.receipt.date ?? null,
+    dateUnconfirmed: isDateUnconfirmed(fetched.receipt),
+    dateData: `action=dt&rid=${receiptId}`,
     course: course?.name ?? readPendingCourseName(raw) ?? undefined,
     category: EXPENSE_ITEM_LABELS[item],
     breakdown: picked.map((i) => ({
@@ -3014,6 +3020,9 @@ async function sendPhase2Confirm(
 
     const card = applicationConfirmCard({
       applicant: receipt.staffName,
+      paymentDate: receipt.date ?? null,
+      dateUnconfirmed: isDateUnconfirmed(receipt),
+      dateData: `action=dt&rid=${receiptId}`,
       course: course?.name ?? pendingCourseName ?? undefined,
       category: EXPENSE_ITEM_LABELS[item],
       purpose: readExpensePurpose(receipt.ai_raw) || undefined,
@@ -3442,6 +3451,9 @@ async function handleTier2Postback(
         .join("\n")
       const card = applicationConfirmCard({
         applicant: staffName,
+        paymentDate: siblings[0]?.date ?? null,
+        dateUnconfirmed: isDateUnconfirmed(siblings[0]),
+        dateData: `action=dt&rid=${receiptId}`,
         category: detail.fullLabel,
         purpose: expensePurpose,
         breakdown: siblings.map((s, i) => ({
@@ -3628,6 +3640,51 @@ async function travelCapRemainLine(
   } catch {
     return ""
   }
+}
+
+/**
+ * 「支払日を入力する／直す」→ 本人に日付を送ってもらう。
+ *
+ * 年が読み取れなかった領収書を、推測で確定させないための入口。
+ */
+async function handlePayDatePostback(event: LineEvent, params: URLSearchParams): Promise<void> {
+  const { replyToken, source } = event
+  const receiptId = params.get("rid")
+  if (!receiptId) {
+    await sendLineMessage(replyToken, source.userId, "⚠️ 処理できませんでした。もう一度お試しください。")
+    return
+  }
+  const supabase = createServiceClient()
+  const staffMembers = await fetchStaffMembers(supabase)
+  const me = staffMembers ? resolveStaffForUser(staffMembers, source.userId) : null
+  if (!me) {
+    await sendLineMessage(replyToken, source.userId, "⚠️ スタッフ情報が見つかりませんでした。")
+    return
+  }
+  await setTransitSession(supabase, source.userId, me.id, "pay_date", { manualReceiptId: receiptId })
+  await sendLineMessage(
+    replyToken,
+    source.userId,
+    "領収書に書かれている【支払日】を、年から送ってください。\n" +
+      "（例）2026-11-05 ／ 2026年11月5日\n\n" +
+      "※年が書かれていない切符の場合は、実際に乗った日の年をご記入ください。"
+  )
+}
+
+/**
+ * 支払日が確かめられていないか。
+ *
+ * 年が印字されていない切符などで、AIが年を補ってしまい、2026年の交通費が
+ * 2024年で登録されて会計士さんへの提出にそのまま出た。
+ * 読み取れなかった場合は印（date_unconfirmed）が付くので、
+ * 本人に入力してもらうまで申請に進ませない。
+ */
+function isDateUnconfirmed(receipt: { date?: string | null; ai_raw?: unknown } | null | undefined): boolean {
+  if (!receipt) return false
+  const raw = parseAiRawObject(receipt.ai_raw) ?? {}
+  if (raw.date_confirmed_by_staff) return false // 本人が入力・確認済み
+  if (raw.date_unconfirmed) return true
+  return !/^\d{4}-\d{2}-\d{2}/.test(receipt.date ?? "")
 }
 
 /** 「修正」→ 第1階層からやり直し（写真再送不要） */
@@ -5466,6 +5523,45 @@ async function handleTransitText(
         return
       }
       await applyManualReceiptInput(event, supabase, receiptId, amount, date)
+      return
+    }
+    case "pay_date": {
+      // 確認画面から支払日を入れ直す。年まで必ず入れてもらう
+      const date = parseJpDate(inputText)
+      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        await sendLineMessage(
+          replyToken,
+          source.userId,
+          "日付を読み取れませんでした。\n「2026-11-05」「2026年11月5日」のように、年から送ってください。"
+        )
+        return
+      }
+      const receiptId = session.data.manualReceiptId
+      if (!receiptId) {
+        await sendTransitExpired(replyToken, source.userId)
+        return
+      }
+      const { data: cur } = await supabase
+        .from("staff_receipts")
+        .select("ai_raw")
+        .eq("id", receiptId)
+        .maybeSingle()
+      const raw = parseAiRawObject((cur as { ai_raw?: unknown } | null)?.ai_raw) ?? {}
+      const next = { ...raw }
+      delete next.date_unconfirmed
+      // 本人が入れた日付は、以後そのまま使う（読み取り結果で上書きしない）
+      next.date_confirmed_by_staff = { at: new Date().toISOString(), date }
+      await supabase
+        .from("staff_receipts")
+        .update({ date, ai_raw: JSON.parse(JSON.stringify(next)) })
+        .eq("id", receiptId)
+      await clearTransitSession(supabase, source.userId)
+      await sendReceiptCard(
+        event,
+        supabase,
+        receiptId,
+        `✅ 支払日を ${Number(date.slice(0, 4))}年${Number(date.slice(5, 7))}月${Number(date.slice(8, 10))}日 で登録しました。\n\n`
+      )
       return
     }
     case "contact": {

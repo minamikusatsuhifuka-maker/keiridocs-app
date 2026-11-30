@@ -504,6 +504,13 @@ export function attendanceJudgeCard(params: {
 }
 
 /** ⑤⑥ 申請内容の確認（超過時は overLimit を渡すと注意ブロックを足す） */
+/** 「2026年11月5日」。読み取れていない場合は「未確認」 */
+function jpDate(value?: string | null): string {
+  const m = (value ?? "").match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return "未確認"
+  return `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日`
+}
+
 export function applicationConfirmCard(params: {
   applicant: string
   course?: string
@@ -528,12 +535,26 @@ export function applicationConfirmCard(params: {
    */
   capSummary?: string[]
   overLimit?: { category: string; exceeded: number }
+  /** 支払年月日（YYYY-MM-DD）。読み取れていない場合は null */
+  paymentDate?: string | null
+  /**
+   * 支払年月日が読み取れていないか。
+   * true のときは申請に進ませず、先に入力してもらう
+   * （誤った年で登録されると、会計士さんへの提出と対象月が狂うため）。
+   */
+  dateUnconfirmed?: boolean
+  /** 「日付を直す」の postback */
+  dateData?: string
   okData: string
   fixData: string
 }): FlexMessage {
   const rows: FlexComponent[] = [infoRow("申請者", params.applicant)]
   if (params.course) rows.push(infoRow("講座", params.course))
   rows.push(infoRow("区分", params.category))
+  // 支払日は年まで省略せずに出す（年の読み違いに本人が気づけるようにする）
+  rows.push(
+    infoRow("支払日", params.dateUnconfirmed ? "未確認（入力してください）" : jpDate(params.paymentDate))
+  )
   if (params.purpose) rows.push(infoRow("内容", params.purpose))
   const body: FlexComponent[] = [panel(rows, "none")]
   // 「あといくら使えるのか」を最初に見せる
@@ -570,9 +591,23 @@ export function applicationConfirmCard(params: {
     body.push(cautionBlock([`上限を超えた ${yen(params.overLimit.exceeded)} については、担当が確認のうえご連絡します。`]))
   }
   body.push(infoRow("対象月", params.targetMonth))
+  if (params.dateUnconfirmed) {
+    body.push(
+      cautionBlock([
+        "領収書から支払日の年が読み取れませんでした。",
+        "「支払日を入力する」から入力してください。入力すると申請に進めます。",
+      ])
+    )
+  }
   body.push(
     buttons([
-      primaryButton(postback("この内容で申請する", params.okData)),
+      // 日付が未確認のうちは申請させない。誤った年のまま提出されるのを防ぐ
+      ...(params.dateUnconfirmed
+        ? [primaryButton(postback("支払日を入力する", params.dateData ?? params.fixData))]
+        : [primaryButton(postback("この内容で申請する", params.okData))]),
+      ...(params.dateData && !params.dateUnconfirmed
+        ? [secondaryButton(postback("支払日を直す", params.dateData))]
+        : []),
       secondaryButton(postback("修正する", params.fixData)),
     ])
   )
