@@ -42,6 +42,11 @@ export interface DiagnoseItem {
   settled: boolean
   /** 本人が取り消したか（取り消し済みは担当も登録できない） */
   cancelled: boolean
+  /**
+   * 支給の対象ではあるが、会計士さんへ出す前に見てほしいもの
+   * （支払日の年が怪しい、重複の案内を越えて登録した、など）。
+   */
+  needsAttention: boolean
   expenseDetail: string | null
   holdReason: string | null
   /** 支給の対象になっているか（最終判定） */
@@ -156,6 +161,30 @@ export async function GET(request: Request) {
           "支払年月日が読み取れていません（申請日を仮に入れています）。領収書を見て、明細の「編集」から正しい日付に直してください。"
         )
       }
+      /*
+       * 保存済みの「ありえない年」を見つける。
+       *
+       * 年が印字されていない切符で、AIが年を補ってしまい2026年の交通費が
+       * 2024年で登録され、会計士さんへの提出にそのまま出た。
+       * 読み取り側は直したが、すでに保存されている行は直らないため、
+       * 申請日から大きく離れた日付をここで知らせる。
+       */
+      if (/^\d{4}-\d{2}-\d{2}/.test(r.date ?? "")) {
+        const paid = Date.parse(`${(r.date ?? "").slice(0, 10)}T00:00:00+09:00`)
+        const applied = Date.parse(r.created_at)
+        if (Number.isFinite(paid) && Number.isFinite(applied)) {
+          const oneDay = 86400000
+          if (paid > applied + oneDay) {
+            reasons.push(
+              `支払日（${(r.date ?? "").slice(0, 10)}）が申請日より先になっています。年の読み違いの可能性があります。明細の「編集」から直してください。`
+            )
+          } else if (paid < applied - 400 * oneDay) {
+            reasons.push(
+              `支払日（${(r.date ?? "").slice(0, 10)}）が申請日より1年以上前です。年の読み違いの可能性が高いので、領収書と見比べてください。`
+            )
+          }
+        }
+      }
       if (raw.duplicate_override_at) {
         reasons.push(
           "重複の案内を越えて、本人が「それでも登録する」で申請したものです。二重申請になっていないか確認してください。"
@@ -164,6 +193,9 @@ export async function GET(request: Request) {
       if (raw.pending_dismissed_at) {
         reasons.push("担当が「対応済みにして隠す」を押したため、要対応の一覧から外れています。")
       }
+
+      // 日付や重複の注意は、支給の対象でも出す（提出前に気づけるように）
+      const needsAttention = reasons.length > 0
 
       const counted =
         !!tx && !tx.hold_reason && !member?.is_test && !raw.test_run_id && !raw.cancelled_at
@@ -179,6 +211,7 @@ export async function GET(request: Request) {
         amount: r.amount,
         settled: !!tx,
         cancelled: !!raw.cancelled_at,
+        needsAttention,
         expenseDetail: tx?.expense_detail ?? null,
         holdReason: tx?.hold_reason ?? null,
         counted,

@@ -29,6 +29,7 @@ interface DiagnoseItem {
   amount: number | null
   settled: boolean
   cancelled: boolean
+  needsAttention: boolean
   expenseDetail: string | null
   holdReason: string | null
   counted: boolean
@@ -106,7 +107,12 @@ export function ReceiptDiagnose({ onChanged }: { onChanged?: () => void }) {
     }
   }
 
-  const shown = items ? (onlyProblem ? items.filter((i) => !i.counted) : items) : null
+  // 支給の対象でも、日付や重複の注意が付いたものは出す（提出前に気づけるように）
+  const shown = items
+    ? onlyProblem
+      ? items.filter((i) => !i.counted || i.needsAttention)
+      : items
+    : null
 
   return (
     <Card>
@@ -145,7 +151,7 @@ export function ReceiptDiagnose({ onChanged }: { onChanged?: () => void }) {
               className="ml-auto"
               onClick={() => setOnlyProblem((v) => !v)}
             >
-              {onlyProblem ? "すべて表示" : "対象外だけ表示"}
+              {onlyProblem ? "すべて表示" : "確認が要るものだけ表示"}
             </Button>
           )}
         </div>
@@ -153,7 +159,7 @@ export function ReceiptDiagnose({ onChanged }: { onChanged?: () => void }) {
         {shown && shown.length === 0 && (
           <p className="py-2 text-sm text-muted-foreground">
             {onlyProblem
-              ? "支給の対象から外れている申請はありません。"
+              ? "支給の対象から外れている申請も、確認が要る申請もありません。"
               : "この期間の申請はありません。"}
           </p>
         )}
