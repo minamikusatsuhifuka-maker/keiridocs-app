@@ -37,7 +37,7 @@ export async function estimateTrainFare(params: {
   try {
     const genAI = new GoogleGenerativeAI(apiKey)
     // Gemini 3.x は思考が既定ONで、小さな固定JSONが途中で切れることがあるため思考レベルを下げる。
-    // （3.7 は MINIMAL 不可・temperature 等は非対応。型に thinkingConfig が無いため any で渡す）
+    // （temperature 等は非対応。型に thinkingConfig が無いため any で渡す）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const generationConfig: any = {
       responseMimeType: "application/json",

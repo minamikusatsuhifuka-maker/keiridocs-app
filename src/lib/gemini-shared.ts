@@ -9,10 +9,10 @@ import type { ForeignCurrencyInfo } from "@/lib/currency"
  * 現行のGeminiモデル。モデル移行時はこの1行だけを書き換える。
  * ロールバック: この値を PREVIOUS_GEMINI_MODEL の値に戻して再デプロイすれば全AI機能が旧モデルに戻る。
  */
-export const CURRENT_GEMINI_MODEL = "gemini-3.7-flash"
+export const CURRENT_GEMINI_MODEL = "gemini-helium"
 
 /** 直前世代のモデル（ロールバック先） */
-export const PREVIOUS_GEMINI_MODEL = "gemini-3.5-flash"
+export const PREVIOUS_GEMINI_MODEL = "gemini-3.7-flash"
 
 /**
  * デフォルトのGeminiモデル。
@@ -26,7 +26,7 @@ export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_MODEL || CURRENT_GEMINI_M
  * ここに載っていないモデルIDは resolveGeminiModel で無効として扱う（DBに旧モデルIDが残っていても現行モデルに寄せるため）。
  */
 export const GEMINI_MODELS = [
-  { id: CURRENT_GEMINI_MODEL, label: "Gemini 3.7 Flash", description: "高速・高精度・マルチモーダル対応（デフォルト）" },
+  { id: CURRENT_GEMINI_MODEL, label: "Gemini Helium", description: "高速・高精度・マルチモーダル対応（デフォルト）" },
 ] as const
 
 /**

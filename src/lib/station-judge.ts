@@ -46,7 +46,7 @@ export async function judgeStation(input: string): Promise<StationJudge> {
   try {
     const genAI = new GoogleGenerativeAI(apiKey)
     // Gemini 3.x は思考が既定ONで小さな固定JSONが切れることがあるため思考レベルを下げる
-    // （3.7 は MINIMAL 不可・temperature 等は非対応のため指定しない）
+    // （temperature 等は非対応のため指定しない）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const generationConfig: any = {
       responseMimeType: "application/json",

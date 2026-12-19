@@ -34,8 +34,10 @@ export * from "@/lib/gemini-shared"
 /**
  * 思考を抑えたい用途（小さな固定JSONを返させる処理など）に使う thinkingConfig。
  *
- * Gemini 3.7 Flash は thinkingLevel="MINIMAL" を受け付けず、明示指定するとAPIバリデーションエラーになる。
- * 対応値は LOW / MEDIUM / HIGH（既定 MEDIUM）のため、レイテンシ・コスト重視の用途は LOW を使う。
+ * Gemini Helium の対応値は MINIMAL / LOW / MEDIUM / HIGH / XHIGH（既定 HIGH）。
+ * レイテンシ・コスト重視の用途は LOW を使う。
+ * MINIMAL も使えるが、読み取りの精度が落ちる用途があるため既定では使わない。
+ * なお thinking_budget は Helium では指定するとエラーになるため、使わないこと。
  * （@google/generative-ai の型に thinkingConfig が無いため、呼び出し側で any 経由の generationConfig に載せる）
  */
 export const LOW_THINKING_CONFIG = { thinkingLevel: "LOW" } as const
