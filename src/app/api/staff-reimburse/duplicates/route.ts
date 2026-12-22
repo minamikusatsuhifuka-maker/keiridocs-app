@@ -109,7 +109,13 @@ export async function GET(request: Request) {
     const receiptIds = txs.map((t) => t.staff_receipt_id).filter((v): v is string => !!v)
     const receipts = new Map<
       string,
-      { storeName: string | null; fileName: string | null; cancelledAt: string | null; override: boolean }
+      {
+        storeName: string | null
+        fileName: string | null
+        cancelledAt: string | null
+        override: boolean
+        cleared: boolean
+      }
     >()
     const ids = [...new Set(receiptIds)]
     for (let i = 0; i < ids.length; i += 200) {
@@ -129,15 +135,17 @@ export async function GET(request: Request) {
           fileName: r.file_name,
           cancelledAt: typeof raw.cancelled_at === "string" ? raw.cancelled_at : null,
           override: !!raw.duplicate_override_at,
+          // 担当が「別の経費」と確認済み。以後この組は出さない
+          cleared: !!raw.duplicate_cleared_at,
         })
       }
     }
 
-    // 取り消し済み・テストは候補にしない
+    // 取り消し済み・テスト・担当が確認済みのものは候補にしない
     const live = txs.filter((t) => {
       if (!t.staff_member_id || testStaff.has(t.staff_member_id)) return false
       const info = t.staff_receipt_id ? receipts.get(t.staff_receipt_id) : undefined
-      return !info?.cancelledAt
+      return !info?.cancelledAt && !info?.cleared
     })
 
     // 同じスタッフ・同じ金額でまとめ、支払日が近いものを1組にする
@@ -200,7 +208,13 @@ function toEntry(
   staffName: Map<string, string>,
   receipts: Map<
     string,
-    { storeName: string | null; fileName: string | null; cancelledAt: string | null; override: boolean }
+    {
+      storeName: string | null
+      fileName: string | null
+      cancelledAt: string | null
+      override: boolean
+      cleared: boolean
+    }
   >
 ): DuplicateEntry {
   const info = t.staff_receipt_id ? receipts.get(t.staff_receipt_id) : undefined
@@ -234,7 +248,59 @@ export async function POST(request: Request) {
   } = await auth.auth.getUser()
   if (!user) return NextResponse.json({ error: "認証が必要です" }, { status: 401 })
 
-  const body = (await request.json().catch(() => ({}))) as { cancelId?: string; keepId?: string }
+  const body = (await request.json().catch(() => ({}))) as {
+    cancelId?: string
+    keepId?: string
+    /** 「別の経費なので消す」。この明細の組を以後出さない */
+    clearIds?: string[]
+  }
+
+  /*
+   * 担当が中身を見て「どちらも正しい別の経費」と判断した組を、一覧から外す。
+   *
+   * 同じ金額・近い日付でも別の経費はふつうにある（同じ店で別の日に買った等）。
+   * 毎回同じ組が出続けると、本当の二重申請が埋もれる。
+   * 記録は残し、支給や提出には一切触れない。
+   */
+  if (Array.isArray(body.clearIds) && body.clearIds.length > 0) {
+    try {
+      const service = createServiceClient()
+      const { data } = await service
+        .from("petty_cash_transactions")
+        .select("id, staff_receipt_id")
+        .in("id", body.clearIds.slice(0, 50))
+      let cleared = 0
+      for (const t of (data ?? []) as { id: string; staff_receipt_id: string | null }[]) {
+        if (!t.staff_receipt_id) continue
+        const { data: cur } = await service
+          .from("staff_receipts")
+          .select("ai_raw")
+          .eq("id", t.staff_receipt_id)
+          .maybeSingle()
+        const raw = parseAiRawObject((cur as { ai_raw?: unknown } | null)?.ai_raw) ?? {}
+        await service
+          .from("staff_receipts")
+          .update({
+            ai_raw: JSON.parse(
+              JSON.stringify({
+                ...raw,
+                duplicate_cleared_at: new Date().toISOString(),
+                duplicate_cleared_by: user.email ?? "担当",
+              })
+            ),
+          })
+          .eq("id", t.staff_receipt_id)
+        cleared++
+      }
+      return NextResponse.json({ ok: true, cleared })
+    } catch (e) {
+      return NextResponse.json(
+        { error: e instanceof Error ? e.message : "処理できませんでした" },
+        { status: 500 }
+      )
+    }
+  }
+
   if (!body.cancelId) {
     return NextResponse.json({ error: "取り消す申請を指定してください" }, { status: 400 })
   }

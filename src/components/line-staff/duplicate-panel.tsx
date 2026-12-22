@@ -5,7 +5,7 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Copy, Loader2, RefreshCw } from "lucide-react"
+import { Check, Copy, Loader2, RefreshCw } from "lucide-react"
 
 /**
  * 同じ経費が二重に登録されていないかを並べて見せ、片方を取り消す画面。
@@ -78,6 +78,34 @@ export function DuplicatePanel({
   useEffect(() => {
     load()
   }, [load])
+
+  /** どちらも正しい別の経費だった組を、一覧から外す */
+  async function clearGroup(group: DuplicateEntry[], gi: number) {
+    if (
+      !confirm(
+        `${group[0]?.staffName}さんの ${yen(group[0]?.amount ?? 0)} の${group.length}件を、\n` +
+          "「どちらも正しい別の経費」として一覧から外します。\n\n" +
+          "支給額と会計士さんへの提出は変わりません。\n\nよろしいですか？"
+      )
+    )
+      return
+    setBusy(`clear-${gi}`)
+    try {
+      const res = await fetch("/api/staff-reimburse/duplicates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clearIds: group.map((e) => e.id) }),
+      })
+      const json = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) throw new Error(json.error || "処理できませんでした")
+      toast.success("一覧から外しました")
+      load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "処理できませんでした")
+    } finally {
+      setBusy(null)
+    }
+  }
 
   async function cancelOne(cancel: DuplicateEntry, keep: DuplicateEntry) {
     if (
@@ -218,9 +246,26 @@ export function DuplicatePanel({
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">
-              どちらか一方だけを残してください。両方とも正しい別の経費であれば、取り消さずにそのままで構いません。
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {/* 中身を見て別の経費と分かった組は、以後出さない。
+                  同じ組が毎回出続けると、本当の二重申請が埋もれるため */}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy === `clear-${gi}`}
+                onClick={() => clearGroup(group, gi)}
+              >
+                {busy === `clear-${gi}` ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Check className="size-3.5" />
+                )}
+                どちらも正しい別の経費（この組を消す）
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                支給額や会計士さんへの提出は変わりません。一覧から外れるだけです。
+              </span>
+            </div>
           </div>
         ))}
       </CardContent>
