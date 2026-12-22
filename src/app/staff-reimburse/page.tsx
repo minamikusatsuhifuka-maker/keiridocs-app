@@ -597,6 +597,37 @@ export default function StaffReimbursePage() {
     [fetchPending, fetchData]
   )
 
+  /** 要対応の「二重申請の疑い」を、重複として取り消す */
+  const cancelAsDuplicate = useCallback(
+    async (item: PendingItem) => {
+      if (
+        !confirm(
+          `${item.staffName}さんの ${item.itemLabel} ${yen(item.amount)} を、重複として取り消します。\n\n` +
+            "記録は残りますが、支給・要対応・合計・会計士さんへの提出から外れます。\n\nよろしいですか？"
+        )
+      )
+        return
+      setApprovingId(item.id)
+      try {
+        const res = await fetch("/api/staff-reimburse/duplicates", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cancelId: item.id }),
+        })
+        const json = (await res.json().catch(() => ({}))) as { error?: string }
+        if (!res.ok) throw new Error(json.error || "取り消せませんでした")
+        toast.success("重複として取り消しました")
+        fetchPending()
+        fetchData()
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "取り消せませんでした")
+      } finally {
+        setApprovingId(null)
+      }
+    },
+    [fetchPending, fetchData]
+  )
+
   /** 要対応の行から領収書を開く */
   const openPendingReceipt = useCallback((p: PendingItem) => {
     if (!p.receiptId) return
@@ -1400,6 +1431,18 @@ export default function StaffReimbursePage() {
                         >
                           内訳・講座を直す
                         </Button>
+                        {/* 案内文で「承認しない」と書きながらボタンが無かったので、
+                            重複として取り消せるようにする */}
+                        {p.kind === "dup" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={approvingId === p.id}
+                            onClick={() => cancelAsDuplicate(p)}
+                          >
+                            重複として取り消す
+                          </Button>
+                        )}
                         <p className="text-xs" style={{ color: "var(--muted-foreground)" }}>
                           金額を変える場合は、下の明細で直してから確定してください。
                         </p>

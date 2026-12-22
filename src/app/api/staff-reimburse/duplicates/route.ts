@@ -235,10 +235,11 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "認証が必要です" }, { status: 401 })
 
   const body = (await request.json().catch(() => ({}))) as { cancelId?: string; keepId?: string }
-  if (!body.cancelId || !body.keepId) {
-    return NextResponse.json({ error: "残す方と取り消す方を指定してください" }, { status: 400 })
+  if (!body.cancelId) {
+    return NextResponse.json({ error: "取り消す申請を指定してください" }, { status: 400 })
   }
-  if (body.cancelId === body.keepId) {
+  // keepId は任意。要対応の「重複として取り消す」からは、残す方を選ばずに呼ぶ
+  if (body.keepId && body.cancelId === body.keepId) {
     return NextResponse.json({ error: "同じ申請が指定されています" }, { status: 400 })
   }
 
@@ -287,7 +288,7 @@ export async function POST(request: Request) {
               cancelled_at: new Date().toISOString(),
               cancelled_reason: "重複による取消",
               cancelled_by: user.email ?? "担当",
-              duplicate_of: body.keepId,
+              ...(body.keepId ? { duplicate_of: body.keepId } : {}),
             })
           ),
         })

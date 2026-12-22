@@ -82,9 +82,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "対象の明細が見つかりません" }, { status: 404 })
     }
 
-    if (tx.hold_reason !== "excess") {
+    /*
+     * 確定できる保留の種類。
+     *
+     * 「このまま確定する」は、上限超過だけでなく定期券区間・内訳・二重申請の
+     * 確認にも使う。以前は上限超過以外を拒否していたため、押しても何も起きず
+     * 要対応から消えなかった。
+     *
+     * 講座の割り当て（course）・合格通知待ち（attach）・受講回数（history）は
+     * それぞれ専用の操作があるため、ここでは確定させない。
+     */
+    const CONFIRMABLE_HOLDS = ["excess", "pass", "detail", "dup", "term", "undecided"]
+    if (!tx.hold_reason) {
       return NextResponse.json(
-        { error: "この明細は上限超過の承認待ちではありません（すでに確定しているか、別の理由で保留中です）" },
+        { error: "この明細はすでに確定しています。画面を更新してください。" },
+        { status: 409 }
+      )
+    }
+    if (!CONFIRMABLE_HOLDS.includes(tx.hold_reason)) {
+      return NextResponse.json(
+        { error: "この明細はこの操作では確定できません。その行のボタンから進めてください。" },
         { status: 409 }
       )
     }
@@ -96,8 +113,9 @@ export async function POST(request: NextRequest) {
     const suggested = Math.floor(excess * rate)
 
     // 承認額：指定があればそれを使う。上限は超過分の全額まで（それ以上は入力ミスとして弾く）
+    // 上限超過以外の確認（定期券・内訳・二重申請など）は追加支給が無いので 0 のまま進める
     let approvedExcess = 0
-    if (approve) {
+    if (approve && tx.hold_reason === "excess") {
       const requested = typeof body.amount === "number" ? Math.floor(body.amount) : suggested
       if (requested < 0 || requested > excess) {
         return NextResponse.json(
